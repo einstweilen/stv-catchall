@@ -2,7 +2,7 @@
 # https://github.com/einstweilen/stv-catchall/
 
 SECONDS=0 
-version_ist='20260304'  # Scriptversion
+version_ist='20261130'  # Scriptversion
 
 ### Dateipfade & Konfiguration
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )" # Pfad zum Skript
@@ -71,7 +71,7 @@ log_init () {
     touch "$stv_log"
     rm -f "$DIR/stv_ca.log"
     local logs=(stv_ca_*.log)
-    ln -s "${logs[-1]}" "$DIR/stv_ca.log"
+    ln -s "${logs[${#logs[@]}-1]}" "$DIR/stv_ca.log"
 }
 
 
@@ -98,7 +98,7 @@ log_delete() {
 api_request() {
     local response
     local http_code
-    
+
     # Ausführen von curl, Auslesen des HTTP Status (letzte Zeile)
     response=$(curl -s --cookie "$stv_cookie" -w "\n%{http_code}" "$@")
     http_code=$(tail -n1 <<< "$response")
@@ -287,6 +287,10 @@ senderliste_edit() {
     senderliste_holen
     send_list="stv_sender.txt"
     send_skip="stv_skip.txt"
+    if [[ "$err_senderliste" == true ]]; then
+        echo "[!] Senderliste konnte nicht geholt werden, Bearbeitung nicht möglich"
+        return
+    fi
     columns=3
     col_width=26
 
@@ -402,14 +406,81 @@ senderliste_edit() {
 }
 
 
+### Prüfen, ob eine Senderliste im Zeilenformat 'id|name' plausibel ist
+senderliste_datei_ok() {
+    local datei="$1" zeilen=0 zeile
+    [[ -s "$datei" ]] || return 1
+    while IFS= read -r zeile || [[ -n "$zeile" ]]; do
+        [[ -n "$zeile" ]] || continue
+        [[ "$zeile" =~ ^[0-9]+[|].+$ ]] || return 1
+        zeilen=$(( zeilen + 1 ))
+    done < "$datei"
+    (( zeilen >= 2 ))
+}
+
+
+### Prüfen, ob die Serverantwort überhaupt die erwartete Senderstruktur enthält
+senderliste_pruefen() {
+    local json="$1" anzahl
+    [[ "$json" == *'"ARRSTATIONS"'* ]] || return 1
+    [[ "$json" == *'"NAME"'* ]] || return 1
+    anzahl=$(grep -o '"NAME"' <<< "$json" | wc -l)
+    (( anzahl >= 2 ))
+}
+
+
+### Serverantwort (JSON) in das Zeilenformat 'id|name' umwandeln
+senderliste_parse() {
+    local json="$1" zeile id name
+    json=$(printf '%s' "$json" | tr -d '\r\n')   # Antwort auf eine Zeile bringen
+    json=${json#*'"ARRSTATIONS"'}                # ab dem Array
+    json=${json#*'['}                            # Arrayinhalt
+    json=${json%%']'*}                           # bis zum Arrayende
+
+    printf '%s' "$json" \
+        | sed -e 's/}[[:space:]]*,[[:space:]]*{/}~{/g' \
+              -e 's/"ID"[[:space:]]*:[[:space:]]*/"ID":/g' \
+              -e 's/"NAME"[[:space:]]*:[[:space:]]*/"NAME":/g' \
+              -e 's/:[[:space:]]*"/:"/g' \
+        | tr '~' '\n' \
+        | while IFS= read -r zeile || [[ -n "$zeile" ]]; do
+            [[ -n "$zeile" ]] || continue
+            [[ "$zeile" == *'"NAME":"'* ]] || continue
+
+            name=${zeile#*'"NAME":"'}
+            name=${name%%'"'*}
+            [[ -n "$name" ]] || continue
+
+            if [[ "$zeile" == *'"ID":{"source":"'* ]]; then    # ExtJS-ID als Objekt
+                id=${zeile#*'"ID":{"source":"'}
+                id=${id%%'"'*}
+            else
+                id=${zeile#*'"ID":'}
+                id=${id//'"'/}
+                id=${id%%[!0-9.]*}
+            fi
+            [[ "$id" =~ ^[0-9]+(\.[0-9]+)?$ ]] || continue
+            id=${id%%.*}                      # 0.0 -> 0
+            (( id > 0 )) || continue          # Pseudo-Eintrag 'Alle Sender (nicht gruppiert)'
+            printf '%s|%s\n' "$id" "$name"
+          done
+}
+
+
 ### Aktuelle Senderliste einlesen oder vom Server holen
 senderliste_holen() {
     err_senderliste=false
-    if [[ ! -f "$send_list" ]]; then
-        sender_return=$(api_request "$url_station_groups" \
-            --data "iFunction=2" \
-            --data "loadTvStationsWithAllStationOption=true" \
-            --data "bIsMemberarea=true" \
+
+    # Liste fehlt oder ist unbrauchbar formatiert -> neu vom Server holen
+    if ! senderliste_datei_ok "$send_list"; then
+        if [[ -f "$send_list" ]]; then
+            log ': vorhandene Senderliste hat unbrauchbares Format, wird neu geholt'
+        fi
+
+        sender_return=$(api_request -G "$url_station_groups" \
+            --data-urlencode "iFunction=2" \
+            --data-urlencode "loadTvStationsWithAllStationOption=true" \
+            --data-urlencode "bIsMemberarea=true" \
         )
         if grep -q "Server Error" <<< "$sender_return"; then
             err_senderliste=true
@@ -417,7 +488,21 @@ senderliste_holen() {
             log "$sender_return"
             return
         fi
-        echo "$sender_return" | sed 's/.*)"},{//g ; s/"},{"ID":/;/g ; s/,"NAME":"/|/g ; s/"ID"://g ; s/"}]}//g' | tr ';' '\n' >"$send_list"
+        if ! senderliste_pruefen "$sender_return"; then
+            err_senderliste=true
+            log ': Senderliste hat unerwartetes Format (ARRSTATIONS/NAME fehlt)'
+            log "$sender_return"
+            return
+        fi
+        senderliste_parse "$sender_return" > "$send_list.neu"
+        if ! senderliste_datei_ok "$send_list.neu"; then
+            err_senderliste=true
+            log ': Senderliste konnte nicht aus der Serverantwort erzeugt werden'
+            log "$sender_return"
+            rm -f "$send_list.neu"
+            return
+        fi
+        mv "$send_list.neu" "$send_list"
         log 'Aktualisierte Senderliste vom Server geholt'
     fi
     sender_alle=$(wc -l < "$send_list" | xargs)
@@ -1446,6 +1531,8 @@ funktionstest() {
         --data "bShowRepeatitionActivation=false" \
     )
 
+    prog_vorhanden=$(sed 's/.*ITOTALENTRIES\":\([0-9]*\).*/\1/'<<< "$prog_return")
+
     echo
     echo "[i] Paket '$paket_art' mit Laufzeit bis zum $paket_bis"
     if [[ ch_fre -lt 0 ]]; then
@@ -1710,8 +1797,6 @@ banner() {
             else
                 echo "[i] Es wurden keine neuen Channels angelegt."	
             fi
-
-            prog_vorhanden=$(sed 's/.*ITOTALENTRIES\":\([0-9]*\).*/\1/'<<< "$prog_return")
 
             prog_return=$(api_request "$url_archive_api" \
                 --data "iEntriesPerPage=35" \
