@@ -78,15 +78,13 @@ Neues Farbschema, kompaktere Navigation und praktische Zusatzfunktionen für die
 ![Redesign](img-fuer-readme/20260918_listview.png)
 
 **Neueste Änderungen**
+#### 2026-11-30
+  * FIX Liste der verfügbaren Sender zeigt wieder alle Sender
+  * FIX Anzahl der aufgenommenen Sendungen wird wieder angezeigt 
 #### 2026-09-18
   * Hinweis auf Redesign Userscript ergänzt 
 #### 2025-11-19
   * Ersteinrichtung vereinfacht
-#### 2025-11-17
-  * FIXED URLencoding bei Channelnamen korrigiert und für aktuelle cURL Version angepaßt
-  * Logindaten optional aus Environmentvariable auslesen
-  * Senderliste wird per 'Mini'-GUI bearbeitet, fehlerträchtiges manuelles Editieren entfällt
-  * entsprechende Anpassungen am Hilfetext
   
 ### Beispielausgabe CatchAll Programmierung
                 _______ _______ _    _ _______   _______ _    _
